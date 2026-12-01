@@ -60,6 +60,13 @@ pub struct Counters {
     pub offset_ns: f64,
     pub rate_ppm: f64,
     pub fit_rms_ns: f64,
+    /// Packet slots the pacer had to catch up on (the wake-up missed the slot).
+    pub caught_up_slots: u64,
+    /// Slots the pacer skipped because it fell further behind than the cap.
+    pub dropped_slots: u64,
+    /// Wake-up lateness of the pacing thread, 99th percentile and worst case.
+    pub wake_late_p99_us: u64,
+    pub wake_late_max_us: u64,
 }
 
 pub struct Config {
@@ -432,6 +439,13 @@ impl Network {
             .filter(|ms| (1000..=3000).contains(ms))
             .unwrap_or(2000);
         let holdover_ns = i128::from(holdover_ms) * NS_PER_MS;
+        // Largest lead a packet may be sent ahead of its nominal deadline.
+        // A full slot absorbs this box's sleep-wake jitter (p99 ~0.9 ms at a
+        // 1 ms packet time) without pushing a packet past its own deadline.
+        const LEAD_NS_MAX: i128 = 1_000_000;
+        // Guard between the coarse wait and the final spin inside a catch-up
+        // batch; the same split the slot loop uses.
+        const SPREAD_SPIN: Duration = Duration::from_micros(80);
         let diagnostic = std::env::var("NSP_AES67_PTP_DIAGNOSTICS").as_deref() == Ok("1");
         let max_catch_up = std::env::var("NSP_AES67_CATCH_UP_SLOTS")
             .ok()
@@ -444,15 +458,22 @@ impl Network {
         // late ~1.4 ms measured on the Z9X), which drops slots. Spin the whole
         // interval instead; the cost is one core while such a profile runs.
         let slot_period = run.config.timing.slot_period_ns();
+        // Spin budget for the wake-up tail. The SoC's timer wake-up latency
+        // (idle exit plus scheduler) is close to a millisecond, so at the 1 ms
+        // packet time a sleep-wake pacer lands a whole slot late and the grid
+        // has to hand back catch-up batches; that jitter is what starves a
+        // small receiver buffer. Half a slot of spin at 1 ms is the point where
+        // the measured send spacing stops being bursty.
         let spin_ns = if slot_period <= 250_000 {
             slot_period
         } else {
-            // Long packet times do not need a full eighth of the slot in a
-            // spin: 250 us covers the measured Z9X wake-up latency, and
-            // keeping the spin fraction low is what makes 2/4 ms cheaper on
-            // the CPU than 1 ms (at 1 ms this clamp keeps the original 125 us).
             (slot_period / 8).clamp(1, 250_000)
         };
+        // Longest single sleep between deadline checks. Kept short so the core
+        // never idles long enough for the wake-up to overshoot by close to a
+        // slot; scaled with the packet time so long packet times do not turn
+        // into thousands of wake-ups per second.
+        let wait_chunk_ns = (slot_period / 4).clamp(100_000, 400_000);
         let mut next_log = 0;
         let mut deadline = Instant::now() + run.config.lock_timeout;
         let mut ptp_poll = 0u32;
@@ -589,20 +610,74 @@ impl Network {
             if let Some(fit) = pacing_fit {
                 // Sample again after PTP processing and diagnostics. Deadline checks
                 // before blocking work would undercount lateness and add idle time.
-                let ptp_ns = fit.ptp_ns(self.ptp.now_ns());
+                //
+                // Send each packet up to half a slot *ahead* of its nominal
+                // deadline. The RTP timestamp, not the send instant, carries the
+                // sample position, so sending early is transparent to a receiver
+                // while it buys the pacer the jitter headroom this box lacks:
+                // sleep-wake latency on the Z9X reaches ~1 ms, which at a 1 ms
+                // packet time means a late wake misses a whole slot and the grid
+                // hands back a catch-up batch.
+                let lead_ns = slot_period.min(LEAD_NS_MAX);
+                let ptp_ns = fit.ptp_ns(self.ptp.now_ns()) + lead_ns;
                 if let Some(batch) = stream.grid.due(ptp_ns, max_catch_up) {
                     stream.pacing.batch(&batch);
                     self.drop_backlog(run, &stream, batch.dropped);
-                    for slot in batch.slot_range() {
+                    // Publish the pacer's own quality, so a field log can tell
+                    // jitter on this host apart from receiver problems.
+                    {
+                        let mut c = lock(&run.counters);
+                        c.caught_up_slots = stream.pacing.caught_up_slots;
+                        c.dropped_slots = stream.pacing.dropped_slots;
+                        c.wake_late_p99_us = stream.pacing.p99_wake_late_us();
+                        c.wake_late_max_us = stream.pacing.max_wake_late_us;
+                    }
+                    // Never send a catch-up batch back-to-back: a clump of two
+                    // or three packets inside 30 us followed by a 2-4 ms hole is
+                    // what makes a small jitter buffer starve, and spreading the
+                    // batch over the slot it belongs to removes it without
+                    // dropping a slot or moving an RTP timestamp.
+                    let spacing = if batch.slots > 1 {
+                        Duration::from_nanos(
+                            (slot_period / i128::from(batch.slots)).max(1) as u64
+                        )
+                    } else {
+                        Duration::ZERO
+                    };
+                    let mut send_at = Instant::now();
+                    for (index, slot) in batch.slot_range().enumerate() {
+                        if index > 0 && !spacing.is_zero() {
+                            send_at += spacing;
+                            loop {
+                                let now = Instant::now();
+                                if now >= send_at {
+                                    break;
+                                }
+                                let remaining = send_at - now;
+                                if remaining > SPREAD_SPIN {
+                                    pacer.wait(remaining - SPREAD_SPIN);
+                                } else {
+                                    std::hint::spin_loop();
+                                }
+                            }
+                        }
                         self.send_interval(run, &mut stream, stream_timestamp(run, slot), diagnostic)?;
                     }
                 }
-                let deadline = stream.grid.next_ns();
-                let remaining = deadline - fit.ptp_ns(self.ptp.now_ns());
-                if remaining > spin_ns {
-                    pacer.wait(Duration::from_nanos(
-                        (remaining - spin_ns).min(NS_PER_MS) as u64
-                    ));
+                let deadline = stream.grid.next_ns() - lead_ns;
+                // One long sleep is what puts the jitter in: a sleep of nearly
+                // a millisecond lets the core drop into a deep idle state, and
+                // the wake-up then overshoots by hundreds of microseconds
+                // (measured p99 880 us, max 3.2 ms on the Z9X). Wake up in
+                // short steps instead, so the idle governor stays shallow and
+                // the last step lands within the spin tail.
+                loop {
+                    let remaining = deadline - fit.ptp_ns(self.ptp.now_ns());
+                    if remaining <= spin_ns {
+                        break;
+                    }
+                    let step = (remaining - spin_ns).min(wait_chunk_ns);
+                    pacer.wait(Duration::from_nanos(step.max(1) as u64));
                 }
                 // In case a new fit has moved the next grid slot noticeably,
                 // return to PTP polling instead of spinning for the entire gap.

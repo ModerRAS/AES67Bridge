@@ -262,6 +262,27 @@ impl Daemon {
         if cfg.sched_fifo > 0 {
             let rc = platform::sched_fifo(cfg.sched_fifo);
             logln!("SCHED_FIFO prio={} rc={}", cfg.sched_fifo, rc);
+            // The pacer thread inherits this priority from the thread that
+            // starts the session, so it ends up equal to the FIFO reader. Two
+            // equal-priority SCHED_FIFO threads do not preempt each other: a
+            // packet can wait for whatever the reader is doing (a resample plus
+            // a submit per HAL block), which shows up on the wire as uneven
+            // packet spacing. Keep the pacer a step above the other threads.
+            let pacer_prio = (cfg.sched_fifo + 10).min(98);
+            std::thread::Builder::new()
+                .name("aes67-prio".into())
+                .spawn(move || {
+                    let mut reported = false;
+                    loop {
+                        let raised = platform::raise_named_threads("nsp-aes67", pacer_prio);
+                        if raised > 0 && !reported {
+                            reported = true;
+                            logln!("pacer thread priority raised to {}", pacer_prio);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                    }
+                })
+                .ok();
         }
         if cfg.http_port > 0 {
             spawn_sdp_http_server(cfg.http_port, cfg.sdp.clone(), local_ip);
@@ -596,6 +617,7 @@ impl Daemon {
         let mut last_meta_ns = 0i64;
         let mut last_status_ns = 0i64;
         let mut last_stat_ns = start_ns;
+        let mut pacing_warned = false;
         let mut chunk: Vec<u8> = Vec::with_capacity(65_536);
 
         let result: Result<(), (i32, String)> = (|| {
@@ -988,8 +1010,22 @@ impl Daemon {
                 if now - last_stat_ns > 10_000_000_000 {
                     last_stat_ns = now;
                     let counters = active.counters();
+                    // A pacer that wakes up a quarter of a packet time late can
+                    // no longer keep even spacing on this host; say so once,
+                    // because the receiver sees it as jitter and may underrun.
+                    if !pacing_warned
+                        && counters.packets > 5_000
+                        && counters.wake_late_p99_us * 4 > u64::from(cfg.ptime_us)
+                    {
+                        pacing_warned = true;
+                        logln!(
+                            "WARN pacer wake-up jitter: p99 {} us of a {} us packet time; a longer packet time (2 or 4 ms) paces far more evenly on this box",
+                            counters.wake_late_p99_us,
+                            cfg.ptime_us
+                        );
+                    }
                     logln!(
-                        "STAT packets={} bytes={} send_err={} drops={} silent={} late={} read_bytes={} reads={} eofs={} ring_fill={} fifo_bytes={} fifo_max={} ch={} rate={} rs_in={} rs_out={} flows={} locked={} pcm_render={} render_blocks={} limited={} peak={:.3} resyncs={}",
+                        "STAT packets={} bytes={} send_err={} drops={} silent={} late={} read_bytes={} reads={} eofs={} ring_fill={} fifo_bytes={} fifo_max={} ch={} rate={} rs_in={} rs_out={} flows={} locked={} caught_up={} dropped_slots={} wake_late_p99_us={} wake_late_max_us={} pcm_render={} render_blocks={} limited={} peak={:.3} resyncs={}",
                         counters.packets,
                         counters.bytes,
                         counters.errors,
@@ -1008,6 +1044,10 @@ impl Daemon {
                         resampler.rs_out(),
                         plan.len(),
                         counters.locked,
+                        counters.caught_up_slots,
+                        counters.dropped_slots,
+                        counters.wake_late_p99_us,
+                        counters.wake_late_max_us,
                         u8::from(render_stage.is_some()),
                         render_stage.as_ref().map_or(0, |stage| stage.rendered_blocks),
                         render_stage.as_ref().map_or(0, |stage| stage.limited),

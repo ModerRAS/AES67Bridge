@@ -145,6 +145,43 @@ pub fn sleep_until(due_ns: i64) {
     }
 }
 
+/// Raise every thread whose name is `name` to SCHED_FIFO `prio`, if it runs
+/// FIFO at a lower priority. The RTP pacer inherits the priority of whatever
+/// spawned it, which makes it equal to the FIFO reader thread; equal-priority
+/// FIFO threads only run when the other one blocks, so a timer wake-up can wait
+/// for the reader to finish its resample/submit work. Returns how many threads
+/// were raised.
+#[cfg(unix)]
+pub fn raise_named_threads(name: &str, prio: i32) -> usize {
+    let Ok(entries) = std::fs::read_dir("/proc/self/task") else {
+        return 0;
+    };
+    let mut raised = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let comm = std::fs::read_to_string(path.join("comm")).unwrap_or_default();
+        if comm.trim_end_matches('\n') != name {
+            continue;
+        }
+        let Ok(tid) = entry.file_name().to_string_lossy().parse::<i32>() else {
+            continue;
+        };
+        unsafe {
+            let mut param: libc::sched_param = std::mem::zeroed();
+            param.sched_priority = prio;
+            if libc::sched_setscheduler(tid, libc::SCHED_FIFO, &param) == 0 {
+                raised += 1;
+            }
+        }
+    }
+    raised
+}
+
+#[cfg(not(unix))]
+pub fn raise_named_threads(_name: &str, _prio: i32) -> usize {
+    0
+}
+
 pub fn sched_fifo(prio: i32) -> i32 {
     #[cfg(unix)]
     unsafe {
