@@ -53,6 +53,33 @@ if [ -f "$APP/daemon.conf" ]; then
     chmod 0644 "$ROOT/daemon.conf" 2>/dev/null
 fi
 
+# 2b) the persistent stock-HAL backup must follow the firmware. The tee is a dlopen
+#     proxy that loads $APP/audio.primary.amlogic.so.orig, so after a firmware upgrade
+#     a stale backup keeps the pre-upgrade HAL alive and silently drops every vendor
+#     audio fix (1.3.80 only changes the Dolby MAT/TrueHD encoder retry path, for
+#     example). Only measurable before the overlay is mounted: afterwards the merged
+#     path shows our own tee. The previous backup is kept so a manual revert needs no
+#     firmware image, and a failed refresh is loud instead of silent.
+VENDOR_HAL=/vendor/lib/hw/audio.primary.amlogic.so
+if [ -f "$VENDOR_HAL" ] && ! grep -q " /vendor/lib/hw overlay" /proc/mounts; then
+    vendor_md5=$(md5sum "$VENDOR_HAL" 2>/dev/null | cut -d' ' -f1)
+    backup_md5=$(md5sum "$APP/audio.primary.amlogic.so.orig" 2>/dev/null | cut -d' ' -f1)
+    if [ -n "$vendor_md5" ] && [ "$vendor_md5" != "$backup_md5" ]; then
+        if [ -n "$backup_md5" ]; then
+            cp -f "$APP/audio.primary.amlogic.so.orig" "$APP/audio.primary.amlogic.so.orig.prev" 2>/dev/null \
+                && echo "stock HAL changed; previous backup kept as .orig.prev ($backup_md5)"
+        fi
+        if cp -f "$VENDOR_HAL" "$APP/.audio.primary.amlogic.so.orig.new" 2>/dev/null \
+            && chmod 0644 "$APP/.audio.primary.amlogic.so.orig.new" \
+            && mv -f "$APP/.audio.primary.amlogic.so.orig.new" "$APP/audio.primary.amlogic.so.orig"; then
+            echo "stock HAL backup refreshed from device: ${backup_md5:-none} -> $vendor_md5"
+        else
+            echo "WARN stock HAL backup refresh FAILED (kept $backup_md5); the tee will load the old HAL"
+            rm -f "$APP/.audio.primary.amlogic.so.orig.new" 2>/dev/null
+        fi
+    fi
+fi
+
 # 3) stage = app dir scripts + HAL tee .so files
 mkdir -p "$STAGE"
 for f in "$APP"/*.sh "$APP"/audio.primary.amlogic.so "$APP"/audio.primary.amlogic.so.orig; do
