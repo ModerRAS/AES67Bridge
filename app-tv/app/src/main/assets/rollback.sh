@@ -5,8 +5,9 @@ ROOT=/data/aes67bridge
 OVL=$ROOT/ovl
 umask 027
 mkdir -p "$ROOT/logs"
-chown root:root "$ROOT/logs"
-chmod 0700 "$ROOT/logs"
+# Keep the tee log writable by audioserver (see start.sh).
+chown root:audio "$ROOT/logs" 2>/dev/null || chown root:1005 "$ROOT/logs"
+chmod 0770 "$ROOT/logs"
 echo "=== $(date) rollback ==="
 
 # 1) stop the Rust daemon

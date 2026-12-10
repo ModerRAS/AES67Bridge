@@ -27,8 +27,10 @@ if [ -f "$PERSIST/enabled" ]; then
     chmod 0775 "$ROOT"
 fi
 mkdir -p "$ROOT/logs" "$ROOT/stage"
-chown root:root "$ROOT/logs" 2>/dev/null
-chmod 0700 "$ROOT/logs"
+# The HAL tee runs inside audioserver (uid audioserver, gid audio) and writes
+# haltee.log here; a root-only 0700 dir silently swallowed every tee log.
+chown root:audio "$ROOT/logs" 2>/dev/null || chown root:1005 "$ROOT/logs"
+chmod 0770 "$ROOT/logs"
 LOG=$ROOT/logs/daemon.log
 exec >> "$LOG" 2>&1
 echo "=== $(date) start.sh fresh=$fresh ==="

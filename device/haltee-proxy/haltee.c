@@ -50,7 +50,7 @@
 #define DEV_OFF_OPEN_OUTPUT_STREAM 60u
 #define STREAM_OUT_OFF_WRITE       64u
 
-#define MAX_STREAMS   24
+#define MAX_STREAMS   64
 #define DUMP_ENABLE_FILE "/data/aes67bridge/dump.enable"
 #define DUMP_CAP          (2u * 1024u * 1024u)   /* 2 MB per stream, only when dump.enable exists */
 #define LOGBUF        1400
@@ -94,6 +94,7 @@ typedef int (*open_out_fn)(void* dev, uint32_t handle, uint32_t devices,
                            uint32_t flags, struct haltee_config* cfg,
                            void** stream_out, const char* address);
 typedef ssize_t (*stream_write_fn)(void* stream, const void* buffer, size_t bytes);
+static ssize_t haltee_write(void* stream, const void* buffer, size_t bytes);
 
 /* ---------------- symbol map (auto-generated) ---------------- */
 struct haltee_sym { uint32_t addr; const char* name; };
@@ -133,6 +134,7 @@ typedef struct {
     int dump_fd;
     char dump_path[160];
     uint64_t last_summary_ms;
+    uint64_t last_write_ms;
 } haltee_stream;
 
 static haltee_stream g_streams[MAX_STREAMS];
@@ -457,6 +459,30 @@ static haltee_stream* haltee_find_stream(void* stream)
         if (g_streams[i].used && g_streams[i].stream == stream) return &g_streams[i];
     }
     return 0;
+}
+
+/* A slot whose stream object no longer carries our write hook has been freed
+ * (or reused) by the HAL: the slot is stale and may be recycled.  The HAL
+ * opens/closes probe streams during capability discovery, so slots accumulate
+ * fast; without reaping the table fills up and the tee silently stops. */
+static int haltee_stream_stale(const haltee_stream* e)
+{
+    if (!e->used || !e->stream) return 1;
+    if (e->write_off < 0) return 1;
+    uint32_t v = haltee_read32((uintptr_t)e->stream + (uintptr_t)e->write_off);
+    return v != (uint32_t)(uintptr_t)&haltee_write;
+}
+
+static void haltee_reap_streams(const char* why)
+{
+    int freed = 0;
+    for (int i = 0; i < MAX_STREAMS; i++) {
+        if (g_streams[i].used && haltee_stream_stale(&g_streams[i])) {
+            g_streams[i].used = 0;
+            freed++;
+        }
+    }
+    if (freed) haltee_log("TABLE reaped %d stale slot(s) (%s)", freed, why);
 }
 
 static void haltee_dump_words(const char* prefix, uintptr_t a, int words)
@@ -1098,6 +1124,7 @@ static void* haltee_live_thread(void* arg)
 {
     (void)arg;
     unsigned long long last_stat = 0;
+    unsigned long long last_reap = 0;
     haltee_log("LIVE thread started (FIFO export; RTP is done by root-side daemon)");
     for (;;) {
         usleep(200000);
@@ -1193,6 +1220,10 @@ static void* haltee_live_thread(void* arg)
                        (unsigned long long)g_live_bytes, (unsigned long long)g_live_dropped,
                        (unsigned long long)g_bits_bytes, (unsigned long long)g_bits_dropped);
         } else if (g_live_active) {
+            if (now - last_reap >= 5000) {
+                last_reap = now;
+                haltee_reap_streams("periodic");
+            }
             if (g_live_stream && (now - g_live_last_write_ms > 2000)) {
                 haltee_log("LIVE unbind idle stream=%p", (void*)g_live_stream);
                 g_live_stream = 0;
@@ -1227,13 +1258,35 @@ static ssize_t haltee_write(void* stream, const void* buffer, size_t bytes)
 {
     haltee_stream* e = haltee_find_stream(stream);
     if (!e || !e->orig_write) {
-        if (g_unknown_writes < 5) {
-            g_unknown_writes++;
-            haltee_log("WR-UNKNOWN stream=%p bytes=%zu (tee table miss)", stream, bytes);
+        /* Never turn our own bookkeeping into a HAL write error.  A stream we
+         * lost track of (slot recycled, object pointer reused) still has to
+         * deliver its bytes: find the original write in the object and call
+         * it, and only if that fails swallow the call (returning -EINVAL used
+         * to surface as a player-side write error, which aborted playback). */
+        stream_write_fn orig = 0;
+        uint32_t v = haltee_read32((uintptr_t)stream + STREAM_OUT_OFF_WRITE);
+        if (haltee_is_code_ptr(v) && v != (uint32_t)(uintptr_t)&haltee_write) {
+            orig = (stream_write_fn)(uintptr_t)v;
+        } else {
+            for (int o = 0; o < 384 && !orig; o += 4) {
+                uint32_t w = haltee_read32((uintptr_t)stream + (uintptr_t)o);
+                const char* nm = haltee_sym_name(w);
+                if (haltee_is_code_ptr(w) && nm &&
+                    (strstr(nm, "out_write") || strstr(nm, "bitstream"))) {
+                    orig = (stream_write_fn)(uintptr_t)w;
+                }
+            }
         }
-        return -EINVAL;
+        if (g_unknown_writes < 8) {
+            g_unknown_writes++;
+            haltee_log("WR-MISS stream=%p bytes=%zu orig=%p (%s)", stream, bytes,
+                       (void*)(uintptr_t)v, orig ? "passthrough" : "swallowed");
+        }
+        if (orig) return orig(stream, buffer, bytes);
+        return (ssize_t)bytes;
     }
     ssize_t ret = e->orig_write(stream, buffer, bytes);
+    e->last_write_ms = haltee_mono_ms();
     haltee_account(e, buffer, bytes, ret);
     haltee_timing_tick(e, bytes);
     haltee_live_feed(e, buffer, bytes > 0 ? bytes : 0);
@@ -1252,8 +1305,22 @@ static void haltee_wrap_stream(void* stream, struct haltee_config* cfg, uint32_t
         }
     }
     if (!e) {
-        haltee_log("WRAP-FAIL table full stream=%p", stream);
-        return;
+        haltee_reap_streams("wrap");
+        for (int i = 0; i < MAX_STREAMS; i++) {
+            if (!g_streams[i].used) { e = &g_streams[i]; break; }
+        }
+    }
+    if (!e) {
+        /* Every slot still looks live: recycle the least recently written one
+         * instead of dropping the tee for this stream (a full table used to
+         * turn into WRAP-FAIL and the new stream silently escaped the tee). */
+        int oldest = 0;
+        for (int i = 1; i < MAX_STREAMS; i++) {
+            if (g_streams[i].last_write_ms < g_streams[oldest].last_write_ms) oldest = i;
+        }
+        e = &g_streams[oldest];
+        haltee_log("TABLE evict idx=%d stream=%p last_write_ms=%llu (table full)",
+                   e->idx, e->stream, (unsigned long long)e->last_write_ms);
     }
     memset(e, 0, sizeof *e);
     e->used = 1;
