@@ -57,6 +57,10 @@ jobs:
           export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="${NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi23-clang"
           cargo build --manifest-path daemon-rs/Cargo.toml --release --target armv7-linux-androideabi --bin aes67-daemon
           ls -l daemon-rs/target/armv7-linux-androideabi/release/aes67-daemon
+          # The diagnostic bins are not shipped, but they must keep compiling:
+          # aes67-eeectl and aes67-txstall are what settled where the wire holds
+          # were coming from, and rust rot would silently cost us that answer.
+          cargo check --manifest-path daemon-rs/Cargo.toml --release --target armv7-linux-androideabi --bins
       - uses: actions/upload-artifact@v4
         with:
           name: aes67-daemon-armv7
