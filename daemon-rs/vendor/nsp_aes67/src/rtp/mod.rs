@@ -128,7 +128,23 @@ impl Output {
         let _ = crate::net::raise_send_buffer(&socket, 1 << 20);
         // AES67-2023 sec 6.2 Table 1 (line 1300-1302): mark media AF41 (34).
         // Best effort: some Windows stacks reject IP_TOS on a bound socket.
-        let _ = dscp(&socket, TOS_AF41);
+        //
+        // NSP_AES67_TOS (hex) overrides the mark for A/B tests: when a switch
+        // mis-handles a DSCP, the result looks exactly like packet loss on the
+        // wire, and the sender is the only place the mark can be changed (the
+        // Android image here ships iptables without the TOS/DSCP targets).
+        let tos = std::env::var("NSP_AES67_TOS")
+            .ok()
+            .and_then(|value| {
+                let value = value.trim().to_owned();
+                let hex = value
+                    .strip_prefix("0x")
+                    .or_else(|| value.strip_prefix("0X"))
+                    .unwrap_or(&value);
+                u8::from_str_radix(hex, 16).ok()
+            })
+            .unwrap_or(TOS_AF41);
+        let _ = dscp(&socket, tos);
         socket.connect(flow.destination)?;
         let SocketAddr::V4(address) = socket.local_addr()? else {
             return Err(io::ErrorKind::InvalidData.into());
