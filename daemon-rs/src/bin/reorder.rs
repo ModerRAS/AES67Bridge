@@ -13,7 +13,7 @@ use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "aes67-reorder --in GROUP:PORT --out ADDR:PORT [--iface IP] [--depth 43] \
-[--every-sec 10] [--once] [--seconds S] [--selftest]";
+[--depth-ms MS] [--ptime-us US] [--every-sec 10] [--once] [--seconds S] [--selftest]";
 
 fn arg_value(args: &[String], name: &str) -> Option<String> {
     args.iter()
@@ -94,9 +94,29 @@ fn main() {
         println!("{USAGE}");
         return;
     }
-    let depth: u32 = arg_value(&args, "--depth")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(43);
+    let ptime_us: f64 = arg_value(&args, "--ptime-us")
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(2000.0_f64)
+        .max(1.0_f64);
+    // Depth is what a receiver reports (packets late), but its ring and its
+    // playout delay are measured in milliseconds. Asking for depth in ms keeps
+    // both sides talking about the same thing.
+    let depth: u32 = match arg_value(&args, "--depth-ms") {
+        Some(ms) => {
+            let ms: f64 = match ms.parse::<f64>() {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("bad --depth-ms {ms}: {e}");
+                    std::process::exit(2);
+                }
+            };
+            ((ms * 1000.0) / ptime_us).round().max(1.0) as u32
+        }
+        None => arg_value(&args, "--depth")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(43),
+    };
+    let depth_ms = f64::from(depth) * ptime_us / 1000.0;
     let every_ms: u64 = arg_value(&args, "--every-sec")
         .and_then(|v| v.parse::<f64>().ok())
         .map(|s| (s * 1000.0) as u64)
@@ -167,10 +187,12 @@ fn main() {
         }
     };
     println!(
-        "aes67-reorder: {} -> {} depth={} every={}ms{}",
+        "aes67-reorder: {} -> {} depth={} (= {:.1} ms at {} us ptime) every={}ms{}",
         in_addr,
         out_addr,
         depth,
+        depth_ms,
+        ptime_us,
         every_ms,
         if once { " once" } else { "" }
     );
