@@ -86,6 +86,15 @@ pub struct Counters {
     /// Wall clock (unix ms) of the most recent catch-up batch, so a receiver
     /// that timestamps its own events can line them up second by second.
     pub last_burst_unix_ms: u64,
+    /// Sequence number and RTP timestamp of the first packet in that batch.
+    /// Clocks drift and the two boxes are not synchronised to better than a few
+    /// tens of milliseconds, but a sequence number is exact: a receiver can put
+    /// its own "reanchor at seq N" next to "batch covered N..N+slots-1" without
+    /// any clock agreement at all.
+    pub last_burst_seq: u16,
+    pub last_burst_rtp_ts: u32,
+    /// That batch's own wake lateness (not the session maximum).
+    pub last_burst_wake_late_us: u32,
 }
 
 pub struct Config {
@@ -658,6 +667,10 @@ impl Network {
                             c.bursts = c.bursts.saturating_add(1);
                             c.max_burst_slots = c.max_burst_slots.max(batch.slots);
                             c.last_burst_slots = batch.slots;
+                            c.last_burst_seq = self.outputs.first().map(|o| o.sequence()).unwrap_or(0);
+                            c.last_burst_rtp_ts = stream_timestamp(run, batch.first_slot);
+                            c.last_burst_wake_late_us =
+                                u32::try_from(batch.wake_late_ns.max(0) / 1_000).unwrap_or(u32::MAX);
                             c.last_burst_unix_ms = SystemTime::now()
                                 .duration_since(UNIX_EPOCH)
                                 .map(|d| d.as_millis() as u64)

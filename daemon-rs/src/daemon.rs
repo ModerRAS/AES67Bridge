@@ -446,12 +446,14 @@ impl Daemon {
                     if c.bursts > seen_bursts {
                         seen_bursts = c.bursts;
                         logln!(
-                            "BURST unix_ms={} up_ms={} slots={} caught_up={} wake_late_us={} idle=1",
+                            "BURST unix_ms={} up_ms={} seq={} rtp_ts={} slots={} wake_us={} caught_up={} idle=1",
                             c.last_burst_unix_ms,
                             (platform::now_ns() - t0_ns) / 1_000_000,
+                            c.last_burst_seq,
+                            c.last_burst_rtp_ts,
                             c.last_burst_slots,
-                            c.caught_up_slots,
-                            c.wake_late_max_us
+                            c.last_burst_wake_late_us,
+                            c.caught_up_slots
                         );
                     }
                 }
@@ -1004,12 +1006,14 @@ impl Daemon {
                         if c.bursts > seen_bursts {
                             seen_bursts = c.bursts;
                             logln!(
-                                "BURST unix_ms={} up_ms={} slots={} caught_up={} wake_late_us={}",
+                                "BURST unix_ms={} up_ms={} seq={} rtp_ts={} slots={} wake_us={} caught_up={}",
                                 c.last_burst_unix_ms,
                                 (platform::now_ns() - t0_ns) / 1_000_000,
+                                c.last_burst_seq,
+                                c.last_burst_rtp_ts,
                                 c.last_burst_slots,
-                                c.caught_up_slots,
-                                c.wake_late_max_us
+                                c.last_burst_wake_late_us,
+                                c.caught_up_slots
                             );
                         }
                     }
