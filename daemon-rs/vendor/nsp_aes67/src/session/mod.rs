@@ -67,6 +67,16 @@ pub struct Counters {
     /// Wake-up lateness of the pacing thread, 99th percentile and worst case.
     pub wake_late_p99_us: u64,
     pub wake_late_max_us: u64,
+    /// Adjacent-packet RTP timestamp regressions on the send path (must stay 0).
+    pub ts_backward: u64,
+    /// Largest forward jump between adjacent RTP timestamps, microseconds.
+    pub ts_jump_max_us: u64,
+    /// Adjacent-packet sequence regressions on the send path (must stay 0).
+    pub seq_backward: u64,
+    /// Sender grid rebuilds because the PTP fit moved more than 1 ms.
+    pub grid_rearms: u64,
+    /// PTP drop -> holdover -> re-lock cycles.
+    pub ptp_relocks: u64,
 }
 
 pub struct Config {
@@ -707,6 +717,13 @@ impl Network {
         preserve_grid: bool,
     ) {
         stream.gm = Some(gm);
+        {
+            let mut c = lock(&run.counters);
+            c.ptp_relocks = c.ptp_relocks.saturating_add(1);
+            if !preserve_grid {
+                c.grid_rearms = c.grid_rearms.saturating_add(1);
+            }
+        }
         if !preserve_grid {
             stream.grid = Grid::new(run.config.timing);
         }
@@ -832,6 +849,31 @@ impl Network {
         stamp: u32,
         diagnostic: bool,
     ) -> Result<(), Failure> {
+        // Monotonicity guard. A receiver can only tell "skipped slots" apart
+        // from "broken sender" if the sequence number moves with the timestamp,
+        // so count whoever breaks that rule instead of making receivers guess.
+        let seq_before = self.outputs.first().map(|o| o.sequence()).unwrap_or(0);
+        if let Some(previous) = stream.last_stamp {
+            let delta = stamp.wrapping_sub(previous);
+            let expected = run.config.timing.samples_per_packet();
+            if delta == 0 || delta > i32::MAX as u32 {
+                let mut c = lock(&run.counters);
+                c.ts_backward = c.ts_backward.saturating_add(1);
+            } else if delta > expected {
+                let rate = u64::from(run.config.timing.sample_rate().max(1));
+                let us = (u64::from(delta) * 1_000_000) / rate;
+                let mut c = lock(&run.counters);
+                c.ts_jump_max_us = c.ts_jump_max_us.max(us);
+            }
+        }
+        if let Some(previous) = stream.last_seq {
+            if seq_before == previous || seq_before.wrapping_sub(previous) > u16::MAX / 2 {
+                let mut c = lock(&run.counters);
+                c.seq_backward = c.seq_backward.saturating_add(1);
+            }
+        }
+        stream.last_stamp = Some(stamp);
+        stream.last_seq = Some(seq_before);
         let samples = run.config.timing.samples_per_packet() as usize;
         let len = samples * run.config.channels;
         let silent = {
@@ -1066,6 +1108,8 @@ struct Stream {
     version: u64,
     next_sap: i128,
     io_streak: Vec<u32>,
+    last_stamp: Option<u32>,
+    last_seq: Option<u16>,
 }
 impl Stream {
     fn new(channels: usize, flows: usize, timing: PacketTiming) -> Self {
@@ -1082,6 +1126,8 @@ impl Stream {
             version: 0,
             next_sap: 0,
             io_streak: vec![0; flows],
+            last_stamp: None,
+            last_seq: None,
         }
     }
 }

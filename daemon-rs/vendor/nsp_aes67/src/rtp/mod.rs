@@ -152,6 +152,11 @@ impl Output {
 
     /// Drops pacing slots by jumping the sequence number. RTP timestamps are
     /// absolute media-clock positions, so they jump by the same slot count.
+    /// Sequence number the next packet will carry (for monotonicity checks).
+    pub fn sequence(&self) -> u16 {
+        self.sequence
+    }
+
     pub fn drop_slots(&mut self, count: u64) {
         self.sequence = self.sequence.wrapping_add(count as u16);
     }
