@@ -81,6 +81,11 @@ pub struct Counters {
     pub bursts: u64,
     /// Largest number of packets a single pacer wake had to send.
     pub max_burst_slots: u32,
+    /// Packets in the most recent catch-up batch.
+    pub last_burst_slots: u32,
+    /// Wall clock (unix ms) of the most recent catch-up batch, so a receiver
+    /// that timestamps its own events can line them up second by second.
+    pub last_burst_unix_ms: u64,
 }
 
 pub struct Config {
@@ -652,6 +657,11 @@ impl Network {
                         if batch.slots > 1 {
                             c.bursts = c.bursts.saturating_add(1);
                             c.max_burst_slots = c.max_burst_slots.max(batch.slots);
+                            c.last_burst_slots = batch.slots;
+                            c.last_burst_unix_ms = SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .map(|d| d.as_millis() as u64)
+                                .unwrap_or(0);
                         }
                     }
                     // Never send a catch-up batch back-to-back: a clump of two

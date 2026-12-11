@@ -397,6 +397,8 @@ impl Daemon {
         let frames = timing.samples_per_packet().max(1) as usize;
         let zeros = vec![0.0f32; frames * channels];
         let mut last_status_ns = platform::now_ns();
+        let mut seen_bursts = 0u64;
+        let t0_ns = platform::now_ns();
         loop {
             if platform::stop_requested() {
                 let rc = session.stop(2_000);
@@ -435,6 +437,24 @@ impl Daemon {
             let now = platform::now_ns();
             if now - last_status_ns > 1_000_000_000 {
                 last_status_ns = now;
+                // Catch-up batches happen while idle too (the pacer keeps
+                // running), so the idle loop has to print them as well: a
+                // receiver matching its events against ours cannot tell when
+                // the daemon is waiting for audio.
+                {
+                    let c = session.counters();
+                    if c.bursts > seen_bursts {
+                        seen_bursts = c.bursts;
+                        logln!(
+                            "BURST unix_ms={} up_ms={} slots={} caught_up={} wake_late_us={} idle=1",
+                            c.last_burst_unix_ms,
+                            (platform::now_ns() - t0_ns) / 1_000_000,
+                            c.last_burst_slots,
+                            c.caught_up_slots,
+                            c.wake_late_max_us
+                        );
+                    }
+                }
                 let parts = StatusParts {
                     rs_in: crate::OUT_RATE as u64,
                     rs_out: crate::OUT_RATE as u64,
@@ -617,6 +637,8 @@ impl Daemon {
         let mut last_meta_ns = 0i64;
         let mut last_status_ns = 0i64;
         let mut last_stat_ns = start_ns;
+        let mut seen_bursts = 0u64;
+        let t0_ns = platform::now_ns();
         let mut pacing_warned = false;
         let mut chunk: Vec<u8> = Vec::with_capacity(65_536);
 
@@ -974,6 +996,23 @@ impl Daemon {
                 let now = platform::now_ns();
                 if now - last_status_ns > 1_000_000_000 {
                     last_status_ns = now;
+                    // The pacer records catch-up batches itself; print the wall
+                    // clock here so a receiver can match its own events (in ms)
+                    // against the batches that could plausibly explain them.
+                    {
+                        let c = active.counters();
+                        if c.bursts > seen_bursts {
+                            seen_bursts = c.bursts;
+                            logln!(
+                                "BURST unix_ms={} up_ms={} slots={} caught_up={} wake_late_us={}",
+                                c.last_burst_unix_ms,
+                                (platform::now_ns() - t0_ns) / 1_000_000,
+                                c.last_burst_slots,
+                                c.caught_up_slots,
+                                c.wake_late_max_us
+                            );
+                        }
+                    }
                     write_status(
                         active,
                         &cfg,
