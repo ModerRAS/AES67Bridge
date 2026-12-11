@@ -15,8 +15,11 @@ umask 027
 mkdir -p "$ROOT" "$LOGDIR"
 chown root:audio "$ROOT" 2>/dev/null || chown root:1005 "$ROOT"
 chmod 0775 "$ROOT"
-chown root:root "$LOGDIR"
-chmod 0700 "$LOGDIR"
+# The HAL tee runs inside the vendor HAL (uid audioserver, gid audio) and
+# writes $ROOT/logs/haltee.log. A root-only 0700 directory left that log
+# silently unwritable, so the tee "vanished" from the logs. Group audio, 0770.
+chown root:audio "$LOGDIR" 2>/dev/null || chown root:1005 "$LOGDIR"
+chmod 0770 "$LOGDIR"
 exec >> "$LOG" 2>&1
 echo "=== $(date) bootstrap start (stage=$STAGE) ==="
 

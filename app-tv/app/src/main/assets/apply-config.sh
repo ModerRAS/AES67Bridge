@@ -8,8 +8,9 @@ CONF=$ROOT/daemon.conf
 LOG=$ROOT/logs/daemon.log
 umask 027
 mkdir -p "$ROOT/logs"
-chown root:root "$ROOT/logs"
-chmod 0700 "$ROOT/logs"
+# group audio + 0770 so the HAL tee (uid audioserver, gid audio) can write haltee.log
+chown root:audio "$ROOT/logs" 2>/dev/null || chown root:1005 "$ROOT/logs"
+chmod 0770 "$ROOT/logs"
 # The app private dir is the only config source the GUI writes; sync it to the stage
 # first, otherwise the stage still holds the previous start.sh copy (keys like sap vanish).
 APPDIR=/data/user/0/dev.aes67bridge.tv/files

@@ -7,8 +7,9 @@ CONF=$ROOT/daemon.conf
 LOG=$ROOT/logs/daemon.log
 umask 027
 mkdir -p "$ROOT/logs"
-chown root:root "$ROOT/logs"
-chmod 0700 "$ROOT/logs"
+# group audio + 0770 so the HAL tee (uid audioserver, gid audio) can write haltee.log
+chown root:audio "$ROOT/logs" 2>/dev/null || chown root:1005 "$ROOT/logs"
+chmod 0770 "$ROOT/logs"
 group=239.69.67.1; port=5004; ptime_us=1000; layout=7.1; decode=auto
 ptp=1; ptp_gm=; ptp_domain=0; http_port=0
 if [ -f "$CONF" ]; then sed 's/\r$//' "$CONF" > "$ROOT/.conf.lf"; chmod 0600 "$ROOT/.conf.lf"; . "$ROOT/.conf.lf"; fi
