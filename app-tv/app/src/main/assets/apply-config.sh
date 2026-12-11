@@ -19,7 +19,10 @@ if [ -f "$APP/daemon.conf" ]; then cp -f "$APP/daemon.conf" "$CONF"; fi
 chown root:root "$CONF" 2>/dev/null
 chmod 0644 "$CONF" 2>/dev/null
 
-group=239.69.67.1; port=5004; ptime_us=1000; maxch=8; layout=7.1; codec=pcm
+# Defaults apply only when the key is missing from daemon.conf. 2000 us is the
+# product default on this box: the pacer wake jitter here is p99 ~1.3 ms, which
+# is longer than a 1 ms packet slot, so 1 ms never settles (see README 0.4.4).
+group=239.69.67.1; port=5004; ptime_us=2000; maxch=8; layout=7.1; codec=pcm
 split=1; sap=1; gain_db=0; hal_buf=20; fifo_kb=32; ptp=0; asrc=0
 pcm_export=1; bits_export=1
 if [ -f "$CONF" ]; then sed 's/\r$//' "$CONF" > "$ROOT/.conf.lf"; . "$ROOT/.conf.lf"; fi

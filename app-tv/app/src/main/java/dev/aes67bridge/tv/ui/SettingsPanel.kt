@@ -78,7 +78,10 @@ private val LayoutLabels = mapOf(
 
 internal val ConfDefault = mapOf(
     "proto" to "aes67", "group" to "239.69.67.1", "port" to "5004",
-    "ptime_us" to "1000", "codec" to "pcm", "layout" to "7.1",
+    // 2000, not the AES67/ST 2110-30 reference 1000: this box's pacer wakes
+    // ~1.3 ms late at p99, which is longer than a 1 ms slot, so a 1 ms stream
+    // here never settles. 1000 stays selectable for standards-only receivers.
+    "ptime_us" to "2000", "codec" to "pcm", "layout" to "7.1",
     "split" to "1", "sap" to "1", "gain_db" to "0", "limiter_db" to "-1",
     "hal_buf" to "20", "fifo_kb" to "32", "auto_idle_ms" to "0", "ptp" to "0",
     "ptp_gm" to "", "ptp_domain" to "0", "ptp_profile" to "aes67", "asrc" to "0", "pt" to "",

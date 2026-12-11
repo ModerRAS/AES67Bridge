@@ -26,7 +26,9 @@ echo "=== $(date) bootstrap start (stage=$STAGE) ==="
 # 0) config + state files (0644 root): daemon.conf is seeded from the stage only when absent
 if [ ! -f "$ROOT/daemon.conf" ] && [ -f "$STAGE/daemon.conf" ]; then cp -f "$STAGE/daemon.conf" "$ROOT/daemon.conf"; fi
 if [ ! -f "$ROOT/daemon.conf" ]; then
-  printf 'group=239.69.67.1\nport=5004\nptime_us=1000\nmaxch=2\nlayout=2.0\nhal_buf=20\npcm_export=1\nbits_export=1\n' > "$ROOT/daemon.conf"
+  # 2000 us, not 1000: re-provisioning used to reset a working 1 ms-margin box
+  # back to a packet time its pacer cannot keep (p99 wake jitter ~1.3 ms).
+  printf 'group=239.69.67.1\nport=5004\nptime_us=2000\nmaxch=2\nlayout=2.0\nhal_buf=20\npcm_export=1\nbits_export=1\n' > "$ROOT/daemon.conf"
 fi
 [ -f "$ROOT/state.txt" ] || echo stopped > "$ROOT/state.txt"
 [ -f "$ROOT/mode.txt" ] || echo normal > "$ROOT/mode.txt"

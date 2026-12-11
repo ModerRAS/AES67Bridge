@@ -515,7 +515,7 @@ private fun SettingsDialog(
                                 }
                                 SetRow("ptime") {
                                     listOf(125, 250, 500, 1000, 2000, 4000).forEach { us ->
-                                        Chip(if (us >= 2000) (us / 1000).toString() + "ms" else us.toString() + "us", get("ptime_us", "1000") == us.toString()) { vals["ptime_us"] = us.toString() }
+                                        Chip(if (us >= 2000) (us / 1000).toString() + "ms" else us.toString() + "us", get("ptime_us", "2000") == us.toString()) { vals["ptime_us"] = us.toString() }
                                     }
                                 }
                                 SetRow("编码") {
