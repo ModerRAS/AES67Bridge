@@ -1,32 +1,109 @@
 #!/usr/bin/env python3
-"""Measure how a real socket sees an AES67 stream arrive.
+"""Measure how an AES67 stream really arrives, two ways.
 
-Why this exists: a packet capture on the wire and the application's own
-socket can disagree, and when they do the capture is usually the thing that
-is wrong -- a mirror port queues, a busy RT thread starves NAPI and the
-ring is drained in one batch, and the capture then shows "the gate held
-eleven packets for 48 ms" while every socket on the network received them
-on time. This prints the arrival distribution a socket actually saw, which
-is the number that decides whether a receiver can stay fed.
+Inter-arrival gaps and per-packet lateness answer different questions, and
+using the wrong one hides the fault:
 
-Usage, on any box on the same layer 2 as the stream (Linux or Windows):
+  * a gap between neighbours only grows when the whole stream stops, so it
+    stays around one ptime whenever the path merely holds back a subset of
+    packets and releases them in a batch;
+  * lateness -- arrival minus the instant the RTP timestamp says it should
+    have arrived -- shows that batch release immediately.
 
-    python3 rx-tap.py                      # 300 s on 239.69.67.1:5004
-    python3 rx-tap.py 60                   # 60 s
-    python3 rx-tap.py 60 239.69.67.1 5004  # explicit group and port
-    python3 rx-tap.py 300 239.69.67.1 5004 --csv arrivals.csv
+A capture and a socket can also disagree. This prints both, from a socket,
+which is what a receiver actually experiences.
 
---csv writes "mono_ns,seq" per packet so the arrivals can be matched against
-the sender's own log by RTP sequence number, which needs no clock
-synchronisation between the two machines.
+Usage, on any host on the same layer 2 as the stream:
 
-The port is shared with any other listener through SO_REUSEADDR, so a
-running AES67 receiver does not have to be stopped.
+    python3 rx-tap.py                             # 300 s, 239.69.67.1:5004
+    python3 rx-tap.py 60
+    python3 rx-tap.py 60 239.69.67.1 5004 --csv arrivals.csv
+
+The RTP clock runs at a slightly different rate than the local one: a 46 ppm
+difference already tilts a 420 s window by +/-10 ms, enough to fake a tail.
+The fit below removes that first, then reports what is left.
+
+--csv writes "mono_ns,seq,rtp_ts" so arrivals can be matched against another
+receiver or the sender's log by RTP sequence number, which needs no clock
+synchronisation between machines.
 """
 import socket
 import struct
 import sys
 import time
+
+RTP_RATE = 48000.0
+
+
+def percentile(values, p):
+    return values[min(len(values) - 1, int((len(values) - 1) * p))]
+
+
+def report_lateness(times, rtp_ts):
+    """Per-packet lateness, after removing the local-vs-RTP clock rate error."""
+    per_ns = 1e9 / RTP_RATE
+    span_ns = times[-1] - times[0]
+    if span_ns < 5e9:
+        return
+    bin_ns = max(5e9, span_ns / 21.0)
+    buckets = {}
+    for i, t in enumerate(times):
+        key = int(t // bin_ns)
+        buckets.setdefault(key, []).append(t - rtp_ts[i] * per_ns)
+    points = []
+    for key in sorted(buckets):
+        column = sorted(buckets[key])
+        points.append((key * bin_ns + bin_ns / 2.0, column[len(column) // 2]))
+    if len(points) < 3:
+        return
+    sx = sy = sxx = sxy = 0.0
+    for x, y in points:
+        sx += x
+        sy += y
+        sxx += x * x
+        sxy += x * y
+    n = float(len(points))
+    slope = (n * sxy - sx * sy) / (n * sxx - sx * sx)
+    offset = (sy - slope * sx) / n
+    print("clock rate: %.1f ppm vs the RTP clock (removed before measuring)"
+          % (slope * 1e6))
+
+    err = [(t - (rtp_ts[i] * per_ns + offset) / (1.0 - slope)) / 1e6
+           for i, t in enumerate(times)]
+    ordered = sorted(err)
+    print("lateness(ms) p50=%.2f p90=%.2f p99=%.2f p999=%.2f max=%.2f min=%.2f"
+          % (percentile(ordered, 0.5), percentile(ordered, 0.9),
+             percentile(ordered, 0.99), percentile(ordered, 0.999),
+             ordered[-1], ordered[0]))
+    for limit in (10, 20, 30, 40):
+        print("  late > %2d ms: %d" % (limit, sum(1 for v in err if v > limit)))
+
+    # Consecutive packets that are all late means one release of a batch.
+    events = []
+    run = []
+    for i, value in enumerate(err):
+        if value > 15.0:
+            run.append(i)
+        elif run:
+            events.append(run)
+            run = []
+    if run:
+        events.append(run)
+    events = [e for e in events if len(e) >= 3]
+    seconds = span_ns / 1e9
+    print("lateness events (>15 ms, 3+ consecutive packets): %d in %.0f s = %.1f/min"
+          % (len(events), seconds, len(events) * 60.0 / seconds))
+    if events:
+        sizes = sorted(len(e) for e in events)
+        peaks = sorted(max(err[i] for i in e) for e in events)
+        print("  packets per event p50=%d p90=%d max=%d"
+              % (percentile(sizes, 0.5), percentile(sizes, 0.9), sizes[-1]))
+        print("  peak lateness  p50=%.1f ms p90=%.1f ms max=%.1f ms"
+              % (percentile(peaks, 0.5), percentile(peaks, 0.9), peaks[-1]))
+        worst = sorted(events, key=lambda e: -max(err[i] for i in e))[:4]
+        for e in worst:
+            print("  t=%.2fs n=%d peak=%.1f ms (age of oldest %.1f ms)"
+                  % (times[e[0]] / 1e9, len(e), max(err[i] for i in e), err[e[0]]))
 
 
 def main() -> int:
@@ -43,19 +120,22 @@ def main() -> int:
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8 * 1024 * 1024)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16 * 1024 * 1024)
     sock.bind(("", port))
-    mreq = struct.pack("4s4s", socket.inet_aton(group), socket.inet_aton("0.0.0.0"))
-    sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+    sock.setsockopt(
+        socket.IPPROTO_IP,
+        socket.IP_ADD_MEMBERSHIP,
+        struct.pack("4s4s", socket.inet_aton(group), socket.inet_aton("0.0.0.0")),
+    )
     sock.settimeout(0.5)
 
     times = []
     seqs = []
-    t0 = time.perf_counter_ns()
-    deadline = t0 + int(secs * 1e9)
+    stamps = []
     recv = sock.recvfrom
     clock = time.perf_counter_ns
-
+    t0 = clock()
+    deadline = t0 + int(secs * 1e9)
     while True:
         now = clock()
         if now >= deadline:
@@ -64,10 +144,11 @@ def main() -> int:
             data = recv(2048)[0]
         except socket.timeout:
             continue
-        t = clock() - t0
+        arrival = clock() - t0
         if len(data) >= 12:
-            times.append(t)
+            times.append(arrival)
             seqs.append(struct.unpack("!H", data[2:4])[0])
+            stamps.append(struct.unpack("!I", data[4:8])[0])
     sock.close()
 
     if len(times) < 100:
@@ -84,29 +165,21 @@ def main() -> int:
           % (lost, lost * 100.0 / n))
 
     ordered = sorted(gaps)
-    q = lambda p: ordered[int((len(ordered) - 1) * p)]
-    print("gap p50=%.0fus p90=%.0f p99=%.0f p999=%.0f max=%.0fus"
-          % (q(0.5), q(0.9), q(0.99), q(0.999), ordered[-1]))
-    for ms in (4, 8, 15, 30, 40):
-        print("  gaps > %2d ms: %d" % (ms, sum(1 for g in gaps if g > ms * 1000)))
+    print("inter-arrival gap p50=%.0fus p90=%.0f p99=%.0f p999=%.0f max=%.1fms"
+          % (percentile(ordered, 0.5), percentile(ordered, 0.9),
+             percentile(ordered, 0.99), percentile(ordered, 0.999),
+             ordered[-1] / 1000.0))
+    for limit in (4, 8, 15, 30):
+        print("  gaps > %2d ms: %d" % (limit, sum(1 for g in gaps if g > limit * 1000)))
 
-    # A gap followed by a burst is either a gate on the wire or this process
-    # being descheduled. A gap followed by one packet at a time is plain
-    # jitter. Only the first can starve a receiver.
-    shown = 0
-    for i in range(1, n):
-        if gaps[i - 1] > 8000 and shown < 12:
-            shown += 1
-            end = times[i] + 2_000_000
-            burst = sum(1 for t in times[i:] if t <= end)
-            print("  %8.1f ms before seq=%d at t=%.2fs; next 2 ms holds %d packets"
-                  % (gaps[i - 1] / 1000.0, seqs[i - 1], times[i - 1] / 1e9, burst))
+    print("")
+    report_lateness(times, stamps)
 
     if csv_path:
         with open(csv_path, "w", encoding="utf-8") as handle:
-            handle.write("mono_ns,seq\n")
-            for t, s in zip(times, seqs):
-                handle.write("%d,%d\n" % (t, s))
+            handle.write("mono_ns,seq,rtp_ts\n")
+            for t, s, r in zip(times, seqs, stamps):
+                handle.write("%d,%d,%d\n" % (t, s, r))
         print("wrote %s (%d rows)" % (csv_path, n))
     return 0
 
