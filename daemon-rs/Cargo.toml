@@ -38,6 +38,12 @@ path = "src/bin/ctl.rs"
 name = "aes67-keyinject"
 path = "src/bin/keyinject.rs"
 
+# Receiver-test shim: forwards an RTP flow with a deterministic reorder, used to
+# prove that a receiver absorbs a packet delivered N slots late.
+[[bin]]
+name = "aes67-reorder"
+path = "src/bin/reorder.rs"
+
 # Test-only PTP leader used to verify the follower against the ST 2059-2 values
 # when no broadcast grandmaster is reachable. Not part of the product path.
 [[bin]]

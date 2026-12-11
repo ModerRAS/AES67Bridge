@@ -122,6 +122,15 @@ Verification helpers:
 - `aes67-recv --json/--raw/--arrival-log` verifies the 125 µs wire format
   (payload = ch × samples × width, timestamp step = samples per packet,
   `ptime:0.125` in SDP).
+- `aes67-reorder --in GROUP:PORT --out ADDR:PORT [--depth 43] [--every-sec 10] [--once]`
+  forwards an RTP flow while delivering ONE packet `--depth` slots late — a
+  deterministic "sequence went backwards by N" injection for receiver tests.
+  `tc netem reorder` is probabilistic, so it cannot answer "did you absorb
+  exactly 43 packets?"; this can, and it is the same N every time.
+  `aes67-reorder --selftest [--depth N]` proves the delivery order without any
+  sockets (also covered by `cargo test --bin aes67-reorder`).
+  A receiver can also run both ends itself: `--in 239.69.67.1:5004 --out
+  239.69.67.9:5004 --once` and point the receiver at the second group.
 
 See `HANDOFF/20261125-aes67-auto-router-ui/` §18 and
 `evidence/st2110-30-ptp-profile-levelb.txt` for the measured results.
