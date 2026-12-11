@@ -468,9 +468,14 @@ impl Network {
             .unwrap_or(2000);
         let holdover_ns = i128::from(holdover_ms) * NS_PER_MS;
         // Largest lead a packet may be sent ahead of its nominal deadline.
-        // A full slot absorbs this box's sleep-wake jitter (p99 ~0.9 ms at a
-        // 1 ms packet time) without pushing a packet past its own deadline.
-        const LEAD_NS_MAX: i128 = 1_000_000;
+        // One slot absorbs this box's sleep-wake jitter without pushing a packet
+        // past its own deadline -- but only when the slot is longer than the
+        // jitter, and 1 ms is not: the pacer wakes 1.3 ms late at p99 and 4-13 ms
+        // at the tail, so at ptime 2 ms a 1 ms cap left every late wake outside
+        // the lead. Sending earlier costs no playout latency (the RTP timestamp,
+        // not the send instant, sets the playout time); it only gives the
+        // receiver's jitter buffer more time between arrival and playout.
+        const LEAD_NS_MAX: i128 = 2_000_000;
         // Guard between the coarse wait and the final spin inside a catch-up
         // batch; the same split the slot loop uses.
         const SPREAD_SPIN: Duration = Duration::from_micros(80);
