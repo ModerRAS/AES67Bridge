@@ -1,18 +1,18 @@
 {
-  "tag": "v0.4.2",
-  "versionCode": 16,
-  "versionName": "0.4.2",
-  "publishedAt": "2026-12-11T19:00:05Z",
-  "notes": "AES67Bridge 0.4.2",
+  "tag": "v0.4.3",
+  "versionCode": 17,
+  "versionName": "0.4.3",
+  "publishedAt": "2026-12-11T19:09:33Z",
+  "notes": "AES67Bridge 0.4.3",
   "apk": {
-    "url": "https://github.com/ModerRAS/AES67Bridge/releases/download/v0.4.2/AES67Bridge-0.4.2.apk",
-    "sha256": "c23ef93b6a96e4db1f6511148e009485fad69de7a8f56ab84517140a3c3de0e6",
-    "size": 19224954
+    "url": "https://github.com/ModerRAS/AES67Bridge/releases/download/v0.4.3/AES67Bridge-0.4.3.apk",
+    "sha256": "60ac73ec6a7b600be4ce044930a4a488efe0a5f8ce855c2cb72d79b18a917e37",
+    "size": 19225314
   },
   "daemon": {
-    "url": "https://github.com/ModerRAS/AES67Bridge/releases/download/v0.4.2/aes67-daemon-armv7-0.4.2",
-    "sha256": "22df59a87bed4fa8b7124314e80b504ff592ac1750794e07d59b0c2d22808e60",
-    "size": 3885156,
-    "version": "0.4.2"
+    "url": "https://github.com/ModerRAS/AES67Bridge/releases/download/v0.4.3/aes67-daemon-armv7-0.4.3",
+    "sha256": "e8517649af422ddac0d2b49db0991e9a20a107e984a4c9cb2aba4138fe534417",
+    "size": 3885172,
+    "version": "0.4.3"
   }
 }
