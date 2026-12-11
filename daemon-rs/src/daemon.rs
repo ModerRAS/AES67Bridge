@@ -1025,7 +1025,7 @@ impl Daemon {
                         );
                     }
                     logln!(
-                        "STAT packets={} bytes={} send_err={} drops={} silent={} late={} read_bytes={} reads={} eofs={} ring_fill={} fifo_bytes={} fifo_max={} ch={} rate={} rs_in={} rs_out={} flows={} locked={} caught_up={} dropped_slots={} wake_late_p99_us={} wake_late_max_us={} ts_backward={} ts_jump_max_us={} seq_backward={} grid_rearms={} ptp_relocks={} pcm_render={} render_blocks={} limited={} peak={:.3} resyncs={}",
+                        "STAT packets={} bytes={} send_err={} drops={} silent={} late={} read_bytes={} reads={} eofs={} ring_fill={} fifo_bytes={} fifo_max={} ch={} rate={} rs_in={} rs_out={} flows={} locked={} caught_up={} dropped_slots={} wake_late_p99_us={} wake_late_max_us={} ts_backward={} ts_jump_max_us={} seq_backward={} grid_rearms={} ptp_relocks={} bursts={} max_burst_slots={} pcm_render={} render_blocks={} limited={} peak={:.3} resyncs={}",
                         counters.packets,
                         counters.bytes,
                         counters.errors,
@@ -1053,6 +1053,8 @@ impl Daemon {
                         counters.seq_backward,
                         counters.grid_rearms,
                         counters.ptp_relocks,
+                        counters.bursts,
+                        counters.max_burst_slots,
                         u8::from(render_stage.is_some()),
                         render_stage.as_ref().map_or(0, |stage| stage.rendered_blocks),
                         render_stage.as_ref().map_or(0, |stage| stage.limited),

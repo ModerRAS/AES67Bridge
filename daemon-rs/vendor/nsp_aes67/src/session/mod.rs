@@ -77,6 +77,10 @@ pub struct Counters {
     pub grid_rearms: u64,
     /// PTP drop -> holdover -> re-lock cycles.
     pub ptp_relocks: u64,
+    /// Pacer wakes that had more than one packet due (a catch-up batch).
+    pub bursts: u64,
+    /// Largest number of packets a single pacer wake had to send.
+    pub max_burst_slots: u32,
 }
 
 pub struct Config {
@@ -641,6 +645,14 @@ impl Network {
                         c.dropped_slots = stream.pacing.dropped_slots;
                         c.wake_late_p99_us = stream.pacing.p99_wake_late_us();
                         c.wake_late_max_us = stream.pacing.max_wake_late_us;
+                        // A late wake makes the grid hand back several packets at
+                        // once. That is not reordering, but it is the only burst
+                        // the sender can produce, so a receiver that reports
+                        // trouble in clusters can be matched against these.
+                        if batch.slots > 1 {
+                            c.bursts = c.bursts.saturating_add(1);
+                            c.max_burst_slots = c.max_burst_slots.max(batch.slots);
+                        }
                     }
                     // Never send a catch-up batch back-to-back: a clump of two
                     // or three packets inside 30 us followed by a 2-4 ms hole is
