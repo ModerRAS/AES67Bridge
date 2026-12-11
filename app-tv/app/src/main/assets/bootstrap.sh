@@ -97,17 +97,37 @@ publish_merged() {
     echo "$name unchanged ($smd5)"
     return 0
   fi
-  cp -f "$src" "/vendor/lib/hw/.$name.new" || return 1
-  chmod 0755 "/vendor/lib/hw/.$name.new"
-  mv -f "/vendor/lib/hw/.$name.new" "/vendor/lib/hw/$name" || return 1
-  echo "$name updated: $dmd5 -> $smd5"
-  return 2
+  if cp -f "$src" "/vendor/lib/hw/.$name.new" \
+     && chmod 0755 "/vendor/lib/hw/.$name.new" \
+     && mv -f "/vendor/lib/hw/.$name.new" "/vendor/lib/hw/$name"; then
+    echo "$name updated: $dmd5 -> $smd5"
+    return 2
+  fi
+  # This vendor overlay answers ESTALE ("Stale NFS file handle") for rename()
+  # onto a merged dentry that has not been copied up yet, and earlier releases
+  # then silently kept the OLD tee loaded for a whole boot. The new file is
+  # already in $UPPER (step 2 above), so ask the caller for a remount instead:
+  # that refreshes the merged view without rewriting an inode the running HAL
+  # has mmap()ed (the SIGBUS trap the rename was there to avoid).
+  echo "$name: merged publish failed (rename ESTALE); a remount is required"
+  rm -f "/vendor/lib/hw/.$name.new" 2>/dev/null
+  return 3
 }
 changed=0
+remount=0
 publish_merged audio.primary.amlogic.so
-if [ "$?" = "2" ]; then changed=1; fi
+case "$?" in 2) changed=1 ;; 3) remount=1 ;; esac
 publish_merged audio.primary.amlogic.so.orig
-if [ "$?" = "2" ]; then changed=1; fi
+case "$?" in 2) changed=1 ;; 3) remount=1 ;; esac
+if [ "$remount" = "1" ]; then
+  # Stop the HAL first: the overlay cannot be unmounted while its .so is mapped.
+  setprop ctl.stop vendor.audio-hal
+  sleep 2
+  umount /vendor/lib/hw 2>/dev/null || umount -l /vendor/lib/hw 2>/dev/null
+  mount -t overlay overlay -o lowerdir=/vendor/lib/hw,upperdir=$UPPER,workdir=$WORK /vendor/lib/hw
+  echo "overlay remounted rc=$? tee=$(md5sum /vendor/lib/hw/audio.primary.amlogic.so 2>/dev/null | cut -d' ' -f1)"
+  changed=1
+fi
 echo "merged:"; ls -l /vendor/lib/hw/audio.primary.amlogic.so* 2>&1
 md5sum /vendor/lib/hw/audio.primary.amlogic.so 2>&1
 if [ "$mounted" = "1" ] || [ "$changed" = "1" ]; then
