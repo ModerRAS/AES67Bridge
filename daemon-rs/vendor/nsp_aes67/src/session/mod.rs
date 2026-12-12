@@ -19,6 +19,50 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+/// Optional per-packet emission trace.
+///
+/// A receiver that computes lateness from the RTP timestamp reported packets
+/// up to 50 ms late in batches, while this sender's own monotonicity counter
+/// stayed at zero. To tell "we emitted a rewound timestamp" apart from "the
+/// path rewound it" the only honest evidence is what each packet looked like
+/// when it left: this writes that, one line per packet, when the operator
+/// asks for it (AES67_TRACE_PACKETS=1). Off by default; the lock is taken
+/// once per packet and only when enabled.
+mod packet_trace {
+    use std::io::Write;
+    use std::sync::{Mutex, OnceLock};
+
+    pub fn enabled() -> bool {
+        static ENABLED: OnceLock<bool> = OnceLock::new();
+        *ENABLED.get_or_init(|| {
+            std::env::var("AES67_TRACE_PACKETS").as_deref() == Ok("1")
+        })
+    }
+
+    pub fn record(seq: u16, stamp: u32) {
+        static FILE: OnceLock<Mutex<std::io::BufWriter<std::fs::File>>> = OnceLock::new();
+        let writer = FILE.get_or_init(|| {
+            let path = std::env::var("AES67_TRACE_PATH")
+                .unwrap_or_else(|_| "/data/aes67bridge/packet-trace.csv".to_string());
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .expect("open packet trace");
+            Mutex::new(std::io::BufWriter::with_capacity(1 << 20, file))
+        });
+        if let Ok(mut guard) = writer.lock() {
+            let now_ns = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let _ = writeln!(guard, "{now_ns},{seq},{stamp}");
+            // Debug path: a receiver-side comparison is useless if the tail is
+            // still sitting in the buffer when the file is copied off.
+            let _ = guard.flush();
+        }
+    }
+}
 pub const INVALID: i32 = -22;
 pub const STATE: i32 = -2;
 pub const IO: i32 = -3;
@@ -884,7 +928,9 @@ impl Network {
         }
     }
 
-    fn send_interval(
+    
+
+fn send_interval(
         &mut self,
         run: &Run,
         stream: &mut Stream,
@@ -895,6 +941,9 @@ impl Network {
         // from "broken sender" if the sequence number moves with the timestamp,
         // so count whoever breaks that rule instead of making receivers guess.
         let seq_before = self.outputs.first().map(|o| o.sequence()).unwrap_or(0);
+        if packet_trace::enabled() {
+            packet_trace::record(seq_before, stamp);
+        }
         if let Some(previous) = stream.last_stamp {
             let delta = stamp.wrapping_sub(previous);
             let expected = run.config.timing.samples_per_packet();
