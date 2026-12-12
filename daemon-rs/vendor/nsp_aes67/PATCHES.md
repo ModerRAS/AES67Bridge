@@ -109,7 +109,7 @@ signal the ST 2110-30 sec 6.2.2 grouping convention.
   slot once locked at short packet times (8-1000 PTP messages/s do not need a
   8000 Hz poll).
 * The first UDP send error per second is printed with its `io::ErrorKind` when
-  `NSP_AES67_PTP_DIAGNOSTICS=1`, which is what identified EAGAIN.
+  `AES67_PTP_DIAGNOSTICS=1`, which is what identified EAGAIN.
 
 ## Upstream follow-ups
 These patches are candidates for the NSP `feat/aes67-std-ports-rates-ptime`

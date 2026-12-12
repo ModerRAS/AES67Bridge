@@ -195,7 +195,7 @@ impl Drop for Mock {
 }
 
 fn loopback_timeout() -> u32 {
-    std::env::var("NSP_AES67_TEST_LOCK_TIMEOUT_MS")
+    std::env::var("AES67_TEST_LOCK_TIMEOUT_MS")
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(3200)
@@ -384,7 +384,7 @@ fn check_udp_mock_gm(version: u8) {
     assert_eq!(loss.kind, 4);
     // SAP/SDP stay available while RTP is still flowing in holdover.
     assert!(unsafe { nsp_aes67_sdp(handle.0, 0, ptr::null_mut(), 0) } > 0);
-    let holdover_ms = std::env::var("NSP_AES67_HOLDOVER_MS")
+    let holdover_ms = std::env::var("AES67_HOLDOVER_MS")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|ms| (1000..=3000).contains(ms))

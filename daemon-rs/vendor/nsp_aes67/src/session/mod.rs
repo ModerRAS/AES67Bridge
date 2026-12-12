@@ -461,7 +461,7 @@ impl Network {
         startup: &mut Option<mpsc::SyncSender<Result<(), Failure>>>,
     ) -> Result<(), Failure> {
         let mut stream = Stream::new(run.config.channels, self.outputs.len() + self.secondary.len(), run.config.timing);
-        let holdover_ms = std::env::var("NSP_AES67_HOLDOVER_MS")
+        let holdover_ms = std::env::var("AES67_HOLDOVER_MS")
             .ok()
             .and_then(|value| value.parse::<u32>().ok())
             .filter(|ms| (1000..=3000).contains(ms))
@@ -479,11 +479,13 @@ impl Network {
         // Guard between the coarse wait and the final spin inside a catch-up
         // batch; the same split the slot loop uses.
         const SPREAD_SPIN: Duration = Duration::from_micros(80);
-        let diagnostic = std::env::var("NSP_AES67_PTP_DIAGNOSTICS").as_deref() == Ok("1");
-        let max_catch_up = std::env::var("NSP_AES67_CATCH_UP_SLOTS")
+        let diagnostic = std::env::var("AES67_PTP_DIAGNOSTICS").as_deref() == Ok("1");
+        let max_catch_up = std::env::var("AES67_CATCH_UP_SLOTS")
             .ok()
             .and_then(|value| value.parse::<u32>().ok())
-            .filter(|slots| (1..=10).contains(slots))
+            // 0 is meaningful: never catch up, drop the missed slots instead of
+            // sending them in a batch later. Values above 10 are a typo.
+            .filter(|slots| *slots <= 10)
             .unwrap_or(8);
         let pacer = pacer::Pacer::new();
         // At ST 2110-30 Level B packet times (125/250 us) a sleep-wake pacer on
@@ -1085,7 +1087,7 @@ impl PacingMetrics {
 
 /// Diagnostics-only view of the interleaved PCM the pacing loop consumes.
 /// One packet block is accounted per send interval, and only while
-/// NSP_AES67_PTP_DIAGNOSTICS is enabled, so the audio path stays unchanged.
+/// AES67_PTP_DIAGNOSTICS is enabled, so the audio path stays unchanged.
 #[derive(Default)]
 struct PcmConsumption {
     consumed_frames: u64,
