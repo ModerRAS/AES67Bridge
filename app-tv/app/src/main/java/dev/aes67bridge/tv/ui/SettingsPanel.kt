@@ -83,7 +83,7 @@ internal val ConfDefault = mapOf(
     // here never settles. 1000 stays selectable for standards-only receivers.
     "ptime_us" to "2000", "codec" to "pcm", "layout" to "7.1",
     "split" to "1", "sap" to "1", "gain_db" to "0", "limiter_db" to "-1",
-    "hal_buf" to "20", "fifo_kb" to "32", "auto_idle_ms" to "0", "ptp" to "0",
+    "hal_buf" to "20", "fifo_kb" to "32", "auto_idle_ms" to "0", "dup_us" to "0", "ptp" to "0",
     "ptp_gm" to "", "ptp_domain" to "0", "ptp_profile" to "aes67", "asrc" to "0", "pt" to "",
     "http_port" to "8080", "resampler" to "rubato",
     "pcm_export" to "1", "bits_export" to "1", "boot" to "1",
