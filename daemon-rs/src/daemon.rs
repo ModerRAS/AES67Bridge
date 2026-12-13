@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nsp_aes67::ptp;
-use nsp_aes67::rtp::{Encoding as RtpEncoding, Flow, MAX_FLOW_CHANNELS};
+use nsp_aes67::rtp::{self as rtpmod, Encoding as RtpEncoding, Flow, MAX_FLOW_CHANNELS};
 use nsp_aes67::session::{Config as SessionConfig, Session};
 use nsp_aes67::time::{PacketTiming, TimestampMode};
 
@@ -179,8 +179,11 @@ impl Daemon {
         } else {
             RtpEncoding::L16
         };
+        // RTP redundancy (dup_us in daemon.conf, 0 = off). Applied before any
+        // flow exists so every RTP output sees the same value.
+        rtpmod::set_dup_us(cfg.dup_us.min(1_000_000) as u32);
         logln!(
-            "v{} start fifo={} meta={} sdp={} status={} conf={} lock={} group={} port={} ptime_us={} maxch={} layout={} codec={} encoding={} pt={} mtu={} split={} ch={} rate={} seconds={:.0} local_ip={} resampler={:?} ptp={} ptp_profile={} ptp_gm={:?} ptp_domain={} sap={}",
+            "v{} start fifo={} meta={} sdp={} status={} conf={} lock={} group={} port={} ptime_us={} maxch={} layout={} codec={} encoding={} pt={} mtu={} split={} ch={} rate={} seconds={:.0} local_ip={} resampler={:?} ptp={} ptp_profile={} ptp_gm={:?} ptp_domain={} sap={} dup_us={}",
             env!("CARGO_PKG_VERSION"),
             cfg.fifo,
             cfg.meta,
@@ -207,7 +210,8 @@ impl Daemon {
             cfg.ptp_profile.name(),
             cfg.ptp_master,
             cfg.effective_ptp_domain(),
-            cfg.sap
+            cfg.sap,
+            rtpmod::configured_dup_us()
         );
         if cfg.ptime_us < 500 {
             logln!(

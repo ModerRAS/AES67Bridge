@@ -386,6 +386,11 @@ pub struct Config {
     /// 0 = never release once the session is up (silence keeps flowing instead of
     /// paying a session restart / PTP re-lock gap on every source hiccup).
     pub auto_idle_ms: u64,
+    /// Optional RTP redundancy (0 = off). Non-zero holds each datagram this
+    /// many microseconds after the first copy and sends the byte-identical
+    /// packet again (same SSRC/sequence/timestamp). See rtp::set_dup_us; this
+    /// is a duplicate-datagram scheme, not RFC 7198 and not ST 2022-7.
+    pub dup_us: u64,
     pub prebuffer_ms: usize,
     pub local_ip: Option<Ipv4Addr>,
     pub resampler: ResamplerKind,
@@ -453,6 +458,7 @@ impl Default for Config {
             legacy_split: false,
             buffer_ms: 100,
             auto_idle_ms: 0,
+            dup_us: 0,
             prebuffer_ms: 20,
             local_ip: None,
             resampler: ResamplerKind::Rubato,
@@ -723,6 +729,12 @@ fn apply_key_value(cfg: &mut Config, key: &str, value: &str, origin: &str) -> Re
                 .parse()
                 .map_err(|_| format!("{origin}: bad auto_idle_ms '{value}'"))?
         }
+        // 0 = off; 1..=1_000_000 microseconds between the two copies.
+        "dup_us" => {
+            cfg.dup_us = value
+                .parse()
+                .map_err(|_| format!("{origin}: bad dup_us '{value}'"))?
+        }
         "buffer_ms" => {
             cfg.buffer_ms = value
                 .parse()
@@ -978,6 +990,9 @@ pub fn parse_args(args: &[String]) -> Result<Option<Config>, String> {
             }
             "--prebuffer-ms" => {
                 cfg.prebuffer_ms = next(&mut index, args)?.parse().unwrap_or(10);
+            }
+            "--dup-us" => {
+                cfg.dup_us = next(&mut index, args)?.parse().unwrap_or(0);
             }
             "--no-split" => cfg.no_split = true,
             "--legacy-split" => cfg.legacy_split = true,

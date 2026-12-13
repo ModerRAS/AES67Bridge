@@ -7,7 +7,29 @@ use crate::{
 use std::{
     io,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket},
+    sync::atomic::{AtomicU32, Ordering},
+    time::{Duration, Instant},
 };
+
+/// Process-wide RTP duplication interval in microseconds (0 = off). The
+/// daemon sets this from daemon.conf (dup_us=); AES67_DUP_US still overrides
+/// it so a field experiment does not need a rebuild.
+static DUP_US: AtomicU32 = AtomicU32::new(0);
+
+pub fn set_dup_us(micros: u32) {
+    DUP_US.store(micros.min(1_000_000), Ordering::Relaxed);
+}
+
+/// Duplication interval actually in force: the environment variable first,
+/// then the value the daemon pushed in from its configuration.
+pub fn configured_dup_us() -> u32 {
+    if let Ok(value) = std::env::var("AES67_DUP_US") {
+        if let Some(parsed) = value.trim().parse::<u32>().ok().filter(|v| *v <= 1_000_000) {
+            return parsed;
+        }
+    }
+    DUP_US.load(Ordering::Relaxed)
+}
 
 /// RTP fixed header, twelve bytes (RFC 3550 clause 5.1).
 pub const RTP_HEADER: usize = 12;
@@ -106,6 +128,11 @@ pub struct Output {
     pub source: Ipv4Addr,
     socket: UdpSocket,
     sequence: u16,
+    /// Redundancy experiment: hold each datagram this long after the first copy
+    /// and send the identical bytes again (same SSRC/sequence/timestamp).
+    /// AES67_DUP_US=0 (default) disables it; this is not an AES67 or RFC 7198
+    /// mechanism, it is a duplicate datagram on the wire.
+    dup_us: u32,
     #[cfg(test)]
     fail_next_send: bool,
 }
@@ -150,12 +177,14 @@ impl Output {
             return Err(io::ErrorKind::InvalidData.into());
         };
         let source = *address.ip();
+        let dup_us = configured_dup_us();
         Ok(Self {
             flow,
             encoding,
             source,
             socket,
             sequence: 0,
+            dup_us,
             #[cfg(test)]
             fail_next_send: false,
         })
@@ -262,6 +291,18 @@ impl Output {
         // the receiver can never account for.
         if sent.is_ok() {
             self.sequence = self.sequence.wrapping_add(1);
+            // Redundancy experiment: repeat the byte-identical datagram after
+            // the configured interval. Same SSRC, same sequence, same
+            // timestamp, same payload, so a receiver that already has this
+            // packet must treat it as a duplicate (RFC 3550 A.1) and a receiver
+            // that lost the first copy gets a second chance.
+            if self.dup_us > 0 {
+                let target = Instant::now() + Duration::from_micros(u64::from(self.dup_us));
+                while Instant::now() < target {
+                    std::hint::spin_loop();
+                }
+                let _ = self.write(&packet[..end]);
+            }
         }
         sent
     }
